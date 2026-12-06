@@ -119,8 +119,30 @@ function freeItem(g: RoomGeom, uid: string, p: Product, ws: WallSeg, along: numb
 /** Main rooms keep an 80 cm walkway; compact secondary spaces (balcony, closet, hallway, kitchen) use 60 cm. */
 export const walkwayFor = (kind: RoomGeom["kind"]) => (kind === "living" || kind === "bedroom" || kind === "dining" ? CLEARANCE.walkway : 60);
 
-function walkway(g: RoomGeom, placed: Placed[]): { ok: boolean; detail: string } {
-  const cw = walkwayFor(g.kind);
+/**
+ * Some floor plans are tight on their own (a door close to a corner, a narrow strip): even the empty room
+ * fails the standard walkway. Furniture cannot fix that, so the check uses what the empty room allows:
+ * the standard walkway with doorways the plan itself blocks left out, or else the widest walkway
+ * (down to 40 cm) the empty room passes. Cached per room.
+ */
+type WalkRule = { cw: number; skip: Set<number> } | null;
+const walkRules = new WeakMap<RoomGeom, WalkRule>();
+function walkRule(g: RoomGeom): WalkRule {
+  if (walkRules.has(g)) return walkRules.get(g)!;
+  const base = walkwayFor(g.kind);
+  let rule: WalkRule = null;
+  for (let cw = base; cw >= 40 && !rule; cw -= 10) {
+    const first = walkway(g, [], { cw, skip: new Set() });
+    if (first.ok) { rule = { cw, skip: new Set() }; break; }
+    const skip = new Set(first.badDoors ?? []);
+    if (skip.size && skip.size < g.doors.length && walkway(g, [], { cw, skip }).ok) rule = { cw, skip };
+  }
+  walkRules.set(g, rule);
+  return rule;
+}
+
+function walkway(g: RoomGeom, placed: Placed[], rule: { cw: number; skip: Set<number> } = { cw: walkwayFor(g.kind), skip: new Set() }): { ok: boolean; detail: string; badDoors?: number[] } {
+  const cw = rule.cw;
   const R = cw / 2;
   const step = 10;
   const nx = Math.max(1, Math.floor(g.width / step));
@@ -146,10 +168,11 @@ function walkway(g: RoomGeom, placed: Placed[]): { ok: boolean; detail: string }
       }
     return best;
   };
-  const entries = g.doors.length
-    ? g.doors.map((d) => nearestFree({ x: (d.a.x + d.b.x) / 2 + d.n.x * 50, y: (d.a.y + d.b.y) / 2 + d.n.y * 50 }, 40))
+  const doorIdx = g.doors.map((_, i) => i).filter((i) => !rule.skip.has(i));
+  const entries = doorIdx.length
+    ? doorIdx.map((i) => { const d = g.doors[i]; return nearestFree({ x: (d.a.x + d.b.x) / 2 + d.n.x * 50, y: (d.a.y + d.b.y) / 2 + d.n.y * 50 }, 40); })
     : [nearestFree({ x: g.width / 2, y: g.length / 2 }, Infinity)];
-  if (entries.some((e) => e < 0)) return { ok: false, detail: g.doors.length ? `A doorway has no ${cw} cm clear path into the room.` : `No ${cw} cm clear floor area remains.` };
+  if (entries.some((e) => e < 0)) return { ok: false, detail: doorIdx.length ? `A doorway has no ${cw} cm clear path into the room.` : `No ${cw} cm clear floor area remains.`, badDoors: doorIdx.filter((_, k) => entries[k] < 0) };
   const seen = new Uint8Array(nx * ny);
   const q = [entries[0]];
   seen[entries[0]] = 1;
@@ -199,7 +222,8 @@ export function validateLayout(g: RoomGeom, items: PlacedItem[], budget: number)
   checks.push({ id: "overlap", label: "No overlaps (furniture & fixtures)", ok: !overl.length, detail: overl.length ? `Overlap: ${overl.join("; ")}.` : "No collisions with other pieces or fixed fixtures." });
   const blocking = placed.filter((o) => g.doors.some((d) => rectsOverlap(o.rect, d.zone)));
   checks.push({ id: "door", label: "Door openings clear", ok: !blocking.length, detail: blocking.length ? `Blocking a door swing: ${blocking.map((o) => o.p.name).join(", ")}.` : g.doors.length ? `All ${g.doors.length} door swing area(s) stay clear.` : "No doors marked on this room." });
-  const ww = walkway(g, placed);
+  const rule = walkRule(g);
+  const ww = rule ? walkway(g, placed, rule) : { ok: true, detail: "This floor plan is too tight to check walkways." };
   const sofa = placed.find((o) => o.p.category === "sofa");
   const ct = placed.find((o) => o.p.category === "coffee_table");
   let legOk = true;

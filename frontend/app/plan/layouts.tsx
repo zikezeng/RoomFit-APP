@@ -119,7 +119,7 @@ export default function LayoutsStep() {
         </Card>
       ) : !hasPlan ? (
         <Card testID="no-valid-layouts">
-          <Notice tone="warning" text={chosen?.problems[0] ?? "None of the selected items fit in this room. Try fewer or smaller items."} />
+          <Notice tone="warning" text={missing.length ? `There isn't enough floor space in this room for: ${missing.join(", ")}. Try smaller items or another room.` : "None of the selected items fit in this room. Try fewer or smaller items."} />
           <Button label="Edit furniture" kind="secondary" onPress={() => router.push("/plan/furniture")} testID="no-valid-layouts-edit-furniture" />
         </Card>
       ) : (
